@@ -1,0 +1,138 @@
+#include <WiFi.h>
+#include <Wire.h>
+#include <MPU6050.h>
+
+MPU6050 mpu;
+
+const char* ssid = "TP-Link_C900";
+const char* password = "62126380";
+
+WiFiServer server(80);
+
+void setup() {
+  Serial.begin(115200);
+
+  // Kết nối WiFi
+  WiFi.begin(ssid, password);
+  Serial.print("Dang ket noi WiFi");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nDa ket noi!");
+  Serial.print("IP: ");
+  Serial.println(WiFi.localIP());
+
+  // MPU6050
+  Wire.begin(21,22);
+  mpu.initialize();
+  if (!mpu.testConnection()) {
+    Serial.println("MPU6050 ERROR!");
+  }
+
+  server.begin();
+}
+
+void loop() {
+  WiFiClient client = server.available();
+  if (!client) return;
+
+  while(!client.available()) delay(1);
+
+  String req = client.readStringUntil('\r');
+  client.flush();
+
+  if (req.indexOf("/data") != -1) {
+    int16_t ax, ay, az, gx, gy, gz;
+    mpu.getAcceleration(&ax, &ay, &az);
+    mpu.getRotation(&gx, &gy, &gz);
+
+    float temp = mpu.getTemperature() / 340.0 + 36.53;
+
+    String json = "{";
+    json += "\"ax\":" + String(ax/16384.0*9.81) + ",";
+    json += "\"ay\":" + String(ay/16384.0*9.81) + ",";
+    json += "\"az\":" + String(az/16384.0*9.81) + ",";
+    json += "\"gx\":" + String(gx/131.0) + ",";
+    json += "\"gy\":" + String(gy/131.0) + ",";
+    json += "\"gz\":" + String(gz/131.0) + ",";
+    json += "\"temp\":" + String(temp);
+    json += "}";
+
+    client.println("HTTP/1.1 200 OK");
+    client.println("Content-Type: application/json");
+    client.println("Connection: close");
+    client.println();
+    client.println(json);
+    return;
+  }
+
+  // TRANG HTML
+  String html = R"=====(
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>ESP32 + MPU6050 (WiFi)</title>
+<style>
+body {
+  background: #1e1e1e;
+  color: white;
+  font-family: Arial;
+  text-align: left;
+  padding: 20px;
+}
+.box {
+  width: 350px;
+  padding: 20px;
+  background: #333;
+  border-radius: 10px;
+}
+</style>
+</head>
+<body>
+
+<div class="box">
+<h2>  DATA  </h2>
+
+<b>Accel (m/s²):</b><br>
+Ax: <span id="ax">0</span><br>
+Ay: <span id="ay">0</span><br>
+Az: <span id="az">0</span><br><br>
+
+<b>Gyro (rad/s):</b><br>
+Gx: <span id="gx">0</span><br>
+Gy: <span id="gy">0</span><br>
+Gz: <span id="gz">0</span><br><br>
+
+<b>Temp:</b> <span id="temp">0</span> °C<br><br>
+
+</div>
+
+<script>
+setInterval(() => {
+  fetch("/data")
+    .then(r => r.json())
+    .then(d => {
+      document.getElementById("ax").innerText = d.ax.toFixed(2);
+      document.getElementById("ay").innerText = d.ay.toFixed(2);
+      document.getElementById("az").innerText = d.az.toFixed(2);
+      document.getElementById("gx").innerText = d.gx.toFixed(2);
+      document.getElementById("gy").innerText = d.gy.toFixed(2);
+      document.getElementById("gz").innerText = d.gz.toFixed(2);
+      document.getElementById("temp").innerText = d.temp.toFixed(2);
+    });
+}, 50);
+</script>
+
+</body>
+</html>
+)=====";
+
+  // Trả trang web
+  client.println("HTTP/1.1 200 OK");
+  client.println("Content-Type: text/html");
+  client.println("Connection: close");
+  client.println();
+  client.println(html);
+}

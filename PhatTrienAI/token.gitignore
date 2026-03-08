@@ -1,0 +1,19 @@
+# Environment variables
+.env
+
+# Database
+*.db
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Credentials / API keys
+*.json
+credentials.json
+service_account.json
+esp32project-*.json
+
+# OS files
+.DS_Store
+Thumbs.db

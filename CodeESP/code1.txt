@@ -1,0 +1,271 @@
+#include <WiFi.h>
+#include <Wire.h>
+#include <MPU6050.h>
+#include <HTTPClient.h>
+
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+
+MPU6050 mpu;
+
+const char* ssid = "TP-Link_C900";
+const char* password = "62126380";
+
+const char* sheet_url = "https://script.google.com/macros/s/AKfycbydBf0sKG0HMHsGPIt5bqfQ609NY-ghBxnhYdIFWj07zCGKZDXGYyKzgUFvb3a1aY2BcQ/exec";
+
+float ax, ay, az;
+float gx, gy, gz;
+float temp;
+
+WiFiServer server(80);
+
+void sendToGoogleSheet(){
+
+  if(WiFi.status()==WL_CONNECTED){
+
+    HTTPClient http;
+
+    http.begin(sheet_url);
+    http.addHeader("Content-Type","application/json");
+
+    String json="{";
+    json+="\"ax\":"+String(ax)+",";
+    json+="\"ay\":"+String(ay)+",";
+    json+="\"az\":"+String(az)+",";
+    json+="\"gx\":"+String(gx)+",";
+    json+="\"gy\":"+String(gy)+",";
+    json+="\"gz\":"+String(gz)+",";
+    json+="\"temp\":"+String(temp);
+    json+="}";
+
+    int code=http.POST(json);
+
+    Serial.print("Send Sheet: ");
+    Serial.println(code);
+
+    http.end();
+  }
+}
+
+void setup(){
+
+  Serial.begin(115200);
+
+  Wire.begin(21,22);
+
+  // OLED
+  if(!display.begin(SSD1306_SWITCHCAPVCC,0x3C)){
+    Serial.println("OLED fail");
+    while(1);
+  }
+
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(WHITE);
+  display.setCursor(0,0);
+  display.println("ESP32 MPU6050");
+  display.display();
+
+  // WIFI
+  WiFi.begin(ssid,password);
+
+  while(WiFi.status()!=WL_CONNECTED){
+    delay(500);
+    Serial.print(".");
+  }
+
+  Serial.println("WiFi OK");
+  Serial.println(WiFi.localIP());
+
+  // MPU
+  mpu.initialize();
+
+  if(!mpu.testConnection()){
+    Serial.println("MPU6050 error");
+  }
+
+  server.begin();
+}
+
+void loop(){
+
+  int16_t ax_raw,ay_raw,az_raw;
+  int16_t gx_raw,gy_raw,gz_raw;
+
+  mpu.getAcceleration(&ax_raw,&ay_raw,&az_raw);
+  mpu.getRotation(&gx_raw,&gy_raw,&gz_raw);
+
+  ax=ax_raw/16384.0*9.81;
+  ay=ay_raw/16384.0*9.81;
+  az=az_raw/16384.0*9.81;
+
+  gx=gx_raw/131.0;
+  gy=gy_raw/131.0;
+  gz=gz_raw/131.0;
+
+  temp=mpu.getTemperature()/340.0+36.53;
+
+  // ===== OLED =====
+
+  display.clearDisplay();
+
+  display.setCursor(0,0);
+  display.println("MPU6050 DATA");
+
+  display.setCursor(0,15);
+  display.print("Ax:");
+  display.println(ax,1);
+
+  display.print("Ay:");
+  display.println(ay,1);
+
+  display.print("Az:");
+  display.println(az,1);
+
+  display.setCursor(64,15);
+  display.print("Gx:");
+  display.println(gx,1);
+
+  display.print("Gy:");
+  display.println(gy,1);
+
+  display.print("Gz:");
+  display.println(gz,1);
+
+  display.setCursor(0,55);
+  display.print("T:");
+  display.print(temp,1);
+  display.print(" C");
+
+  display.display();
+
+  // gửi google sheet
+  static unsigned long lastSend=0;
+
+  if(millis()-lastSend>1000){
+    sendToGoogleSheet();
+    lastSend=millis();
+  }
+
+  // ===== WEB SERVER =====
+
+  WiFiClient client=server.available();
+
+  if(!client) return;
+
+  while(!client.available()) delay(1);
+
+  String req=client.readStringUntil('\r');
+
+  client.flush();
+
+  if(req.indexOf("/data")!=-1){
+
+    String json="{";
+    json+="\"ax\":"+String(ax)+",";
+    json+="\"ay\":"+String(ay)+",";
+    json+="\"az\":"+String(az)+",";
+    json+="\"gx\":"+String(gx)+",";
+    json+="\"gy\":"+String(gy)+",";
+    json+="\"gz\":"+String(gz)+",";
+    json+="\"temp\":"+String(temp);
+    json+="}";
+
+    client.println("HTTP/1.1 200 OK");
+    client.println("Content-Type: application/json");
+    client.println("Connection: close");
+    client.println();
+    client.println(json);
+
+    return;
+  }
+
+  String html = R"=====(
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>ESP32 MPU6050</title>
+
+<style>
+
+body{
+background:#1e1e1e;
+color:white;
+font-family:Arial;
+padding:30px;
+}
+
+.box{
+width:350px;
+padding:20px;
+background:#333;
+border-radius:10px;
+}
+
+span{
+color:#00ffcc;
+font-weight:bold;
+}
+
+</style>
+</head>
+
+<body>
+
+<div class="box">
+
+<h2>ESP32 MPU6050</h2>
+
+Ax: <span id="ax">0</span><br>
+Ay: <span id="ay">0</span><br>
+Az: <span id="az">0</span><br><br>
+
+Gx: <span id="gx">0</span><br>
+Gy: <span id="gy">0</span><br>
+Gz: <span id="gz">0</span><br><br>
+
+Temp: <span id="temp">0</span> C
+
+</div>
+
+<script>
+
+setInterval(()=>{
+
+fetch("/data")
+.then(r=>r.json())
+.then(d=>{
+
+ax.innerText=d.ax.toFixed(2);
+ay.innerText=d.ay.toFixed(2);
+az.innerText=d.az.toFixed(2);
+
+gx.innerText=d.gx.toFixed(2);
+gy.innerText=d.gy.toFixed(2);
+gz.innerText=d.gz.toFixed(2);
+
+temp.innerText=d.temp.toFixed(2);
+
+})
+
+},200);
+
+</script>
+
+</body>
+</html>
+)=====";
+
+  client.println("HTTP/1.1 200 OK");
+  client.println("Content-Type: text/html");
+  client.println("Connection: close");
+  client.println();
+  client.println(html);
+
+}

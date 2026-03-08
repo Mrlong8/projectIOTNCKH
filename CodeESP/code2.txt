@@ -1,0 +1,394 @@
+#include <WiFi.h>
+#include <Wire.h>
+#include <MPU6050.h>
+#include <HTTPClient.h>
+
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+#include <EEPROM.h>
+#include <WebServer.h>
+#include <ArduinoJson.h>
+
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define EEPROM_SIZE 100
+
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+
+MPU6050 mpu;
+WebServer server(80);
+WiFiServer dataServer(81);
+
+String ssid="";
+String password="";
+
+const char* sheet_url="https://script.google.com/macros/s/AKfycbydBf0sKG0HMHsGPIt5bqfQ609NY-ghBxnhYdIFWj07zCGKZDXGYyKzgUFvb3a1aY2BcQ/exec";
+
+float ax,ay,az;
+float gx,gy,gz;
+float temp;
+
+unsigned long lastSend=0;
+
+bool wifiConnected=false;
+
+const char html[] PROGMEM = R"rawliteral(
+
+<!DOCTYPE html>
+<html>
+<head>
+<title>ESP32 WIFI SETUP</title>
+<style>
+body{font-family:Arial;text-align:center;}
+input,select{width:250px;height:30px;margin:5px;}
+button{width:120px;height:40px;}
+</style>
+</head>
+
+<body>
+
+<h2>ESP32 WIFI SETUP</h2>
+<p id="info">Scanning wifi...</p>
+
+<select id="ssid"></select><br>
+<input id="pass" placeholder="Password"><br>
+
+<button onclick="save()">SAVE</button>
+
+<script>
+
+function scan(){
+fetch("/scan")
+.then(r=>r.json())
+.then(data=>{
+var s=document.getElementById("ssid")
+data.forEach(w=>{
+var opt=document.createElement("option")
+opt.text=w
+s.add(opt)
+})
+document.getElementById("info").innerHTML="Select wifi"
+})
+}
+
+function save(){
+var ssid=document.getElementById("ssid").value
+var pass=document.getElementById("pass").value
+
+fetch("/save?ssid="+ssid+"&pass="+pass)
+.then(r=>r.text())
+.then(t=>{
+alert(t)
+})
+}
+
+scan()
+
+</script>
+
+</body>
+</html>
+
+)rawliteral";
+
+
+void drawOLED(){
+
+display.clearDisplay();
+
+display.setCursor(0,0);
+
+if(wifiConnected)
+display.println("WiFi Connected");
+else
+display.println("WiFi Setup Mode");
+
+display.setCursor(0,12);
+display.print("Ax:"); display.print(ax,1);
+display.setCursor(64,12);
+display.print("Gx:"); display.print(gx,1);
+
+display.setCursor(0,24);
+display.print("Ay:"); display.print(ay,1);
+display.setCursor(64,24);
+display.print("Gy:"); display.print(gy,1);
+
+display.setCursor(0,36);
+display.print("Az:"); display.print(az,1);
+display.setCursor(64,36);
+display.print("Gz:"); display.print(gz,1);
+
+display.setCursor(0,54);
+display.print("T:"); display.print(temp,1);
+
+display.display();
+
+}
+
+
+void readMPU(){
+
+int16_t ax_raw,ay_raw,az_raw;
+int16_t gx_raw,gy_raw,gz_raw;
+
+mpu.getAcceleration(&ax_raw,&ay_raw,&az_raw);
+mpu.getRotation(&gx_raw,&gy_raw,&gz_raw);
+
+ax=ax_raw/16384.0*9.81;
+ay=ay_raw/16384.0*9.81;
+az=az_raw/16384.0*9.81;
+
+gx=gx_raw/131.0;
+gy=gy_raw/131.0;
+gz=gz_raw/131.0;
+
+temp=mpu.getTemperature()/340.0+36.53;
+
+}
+
+
+void sendToGoogleSheet(){
+
+if(!wifiConnected) return;
+
+HTTPClient http;
+
+http.begin(sheet_url);
+http.addHeader("Content-Type","application/json");
+
+String json="{";
+
+json+="\"ax\":"+String(ax)+",";
+json+="\"ay\":"+String(ay)+",";
+json+="\"az\":"+String(az)+",";
+json+="\"gx\":"+String(gx)+",";
+json+="\"gy\":"+String(gy)+",";
+json+="\"gz\":"+String(gz)+",";
+json+="\"temp\":"+String(temp);
+
+json+="}";
+
+http.POST(json);
+http.end();
+
+}
+
+
+void connectWiFi(){
+
+if(ssid==""){
+
+WiFi.mode(WIFI_AP);
+WiFi.softAP("ESP32_SETUP");
+
+Serial.println("AP MODE");
+Serial.println(WiFi.softAPIP());
+
+wifiConnected=false;
+
+return;
+
+}
+
+WiFi.mode(WIFI_STA);
+WiFi.begin(ssid.c_str(),password.c_str());
+
+Serial.println("Connecting WiFi...");
+
+int retry=0;
+
+while(WiFi.status()!=WL_CONNECTED && retry<20){
+
+delay(500);
+Serial.print(".");
+retry++;
+
+}
+
+if(WiFi.status()==WL_CONNECTED){
+
+Serial.println("WiFi Connected");
+Serial.println(WiFi.localIP());
+
+wifiConnected=true;
+
+}
+else{
+
+Serial.println("Connect Failed -> AP MODE");
+
+WiFi.mode(WIFI_AP);
+WiFi.softAP("ESP32_SETUP");
+
+wifiConnected=false;
+
+}
+
+}
+
+
+void setupWeb(){
+
+server.on("/",[](){
+server.send(200,"text/html",html);
+});
+
+
+server.on("/scan",[](){
+
+int n=WiFi.scanNetworks();
+
+DynamicJsonDocument doc(512);
+
+for(int i=0;i<n;i++){
+doc.add(WiFi.SSID(i));
+}
+
+String json;
+serializeJson(doc,json);
+
+server.send(200,"application/json",json);
+
+});
+
+
+server.on("/save",[](){
+
+ssid=server.arg("ssid");
+password=server.arg("pass");
+
+EEPROM.writeString(0,ssid);
+EEPROM.writeString(32,password);
+
+EEPROM.commit();
+
+server.send(200,"text/plain","Saved! Restart ESP");
+
+delay(2000);
+ESP.restart();
+
+});
+
+
+server.begin();
+
+}
+
+
+void reconnectWiFi(){
+
+if(wifiConnected && WiFi.status()!=WL_CONNECTED){
+
+Serial.println("Reconnecting WiFi...");
+
+WiFi.disconnect();
+WiFi.begin(ssid.c_str(),password.c_str());
+
+int retry=0;
+
+while(WiFi.status()!=WL_CONNECTED && retry<10){
+delay(500);
+retry++;
+}
+
+if(WiFi.status()==WL_CONNECTED){
+
+Serial.println("Reconnected");
+
+}
+else{
+
+wifiConnected=false;
+
+}
+
+}
+
+}
+
+
+void setup(){
+
+Serial.begin(115200);
+
+Wire.begin(21,22);
+
+EEPROM.begin(EEPROM_SIZE);
+
+ssid=EEPROM.readString(0);
+password=EEPROM.readString(32);
+
+display.begin(SSD1306_SWITCHCAPVCC,0x3C);
+
+display.clearDisplay();
+display.setTextSize(1);
+display.setTextColor(WHITE);
+
+display.setCursor(0,0);
+display.println("ESP32 START");
+display.display();
+
+connectWiFi();
+
+setupWeb();
+
+mpu.initialize();
+
+dataServer.begin();
+
+}
+
+
+void loop(){
+
+server.handleClient();
+
+reconnectWiFi();
+
+readMPU();
+
+drawOLED();
+
+if(millis()-lastSend>1000){
+
+sendToGoogleSheet();
+
+lastSend=millis();
+
+}
+
+
+WiFiClient client=dataServer.available();
+
+if(client){
+
+while(!client.available()) delay(1);
+
+String req=client.readStringUntil('\r');
+client.flush();
+
+if(req.indexOf("/data")!=-1){
+
+String json="{";
+
+json+="\"ax\":"+String(ax)+",";
+json+="\"ay\":"+String(ay)+",";
+json+="\"az\":"+String(az)+",";
+json+="\"gx\":"+String(gx)+",";
+json+="\"gy\":"+String(gy)+",";
+json+="\"gz\":"+String(gz)+",";
+json+="\"temp\":"+String(temp);
+
+json+="}";
+
+client.println("HTTP/1.1 200 OK");
+client.println("Content-Type: application/json");
+client.println();
+client.println(json);
+
+}
+
+}
+
+}
